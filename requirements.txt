@@ -1,7 +1,7 @@
 streamlit==1.32.0
 openai-whisper==20231117
-torch==2.1.2+cpu
-torchaudio==2.1.2+cpu
+torch==2.1.2
+torchaudio==2.1.2
 librosa==0.10.1
 pydub==0.25.1
 gtts==2.4.0
