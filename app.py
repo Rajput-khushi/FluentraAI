@@ -198,66 +198,49 @@ def generate_voice_feedback(score, prosody, pron_score, confidence, transcript):
     return " ".join([opening, conf_line, pron_line, pace_line, pause_line, closing])
 
 def edit_user_voice_for_fluency(audio_path, segments, prosody, transcript, target_pace=130):
-    denoised_path = reduce_noise(audio_path)
-    audio = AudioSegment.from_file(denoised_path)
-    os.unlink(denoised_path)
+    # 1) Load and denoise (but keep original if anything fails)
+    try:
+        denoised_path = reduce_noise(audio_path)
+        audio = AudioSegment.from_file(denoised_path)
+        if os.path.exists(denoised_path):
+            os.unlink(denoised_path)
+    except Exception:
+        audio = AudioSegment.from_file(audio_path)
 
-    model = load_whisper_model()
-    result = model.transcribe(audio_path, word_timestamps=True)
-    words = []
-    if "words" in result:
-        words = result["words"]
-    elif "segments" in result:
-        for seg in result["segments"]:
-            if "words" in seg:
-                words.extend(seg["words"])
+    # 2) DO NOT CUT FILLERS (for now) – just work on full audio
+    enhanced_audio = audio
 
-    fillers = {"um", "uh", "like", "you know", "er", "ah", "so", "well"}
-    cut_intervals = []
-    for word in words:
-        if isinstance(word, dict):
-            text = word.get("word", word.get("text", "")).lower().strip(".,!? ")
-            start = word.get("start", None)
-            end = word.get("end", None)
-            if text in fillers and start is not None and end is not None:
-                # Add 40 ms safety on both sides
-                s = max(0, int(start * 1000) - 40)
-                e = int(end * 1000) + 40
-                cut_intervals.append((s, e))
-
-    enhanced_audio = AudioSegment.empty()
-    last = 0
-    for start, end in sorted(cut_intervals):
-        if start > last:
-            enhanced_audio += audio[last:int(start)]
-        last = int(end)
-    if last < len(audio):
-        enhanced_audio += audio[last:]
-    if len(enhanced_audio) == 0:
-        enhanced_audio = audio
-
-    current_pace = prosody["pace_wpm"] if prosody["pace_wpm"] > 0 else target_pace
+    # 3) Gentle pace adjustment only
+    current_pace = prosody.get("pace_wpm", 0) or target_pace
     speed_factor = target_pace / current_pace
-    
-    # Clamp speed factor to avoid glitches
-    speed_factor = max(0.8, min(1.25, speed_factor))
-    
-    if abs(speed_factor - 1.0) > 0.1:
+
+    # Clamp factor to safe range to avoid glitches
+    speed_factor = max(0.9, min(1.15, speed_factor))
+
+    if abs(speed_factor - 1.0) > 0.05:
         try:
-            enhanced_audio = speedup(enhanced_audio, playback_speed=speed_factor, chunk_size=150)
+            enhanced_audio = speedup(
+                enhanced_audio,
+                playback_speed=float(speed_factor),
+                chunk_size=200,
+                crossfade=50,
+            )
         except Exception:
-            pass  # fall back to original segment order
-    
-    # Fallback if audio became too short or empty
-    if len(enhanced_audio) < 500:  # less than 0.5 sec
-        enhanced_audio = audio
-    
-    enhanced_audio = normalize(enhanced_audio).set_frame_rate(16000).set_channels(1)
+            enhanced_audio = audio  # fallback
+
+    # 4) Normalize and enforce mono/16kHz
+    enhanced_audio = normalize(enhanced_audio)
+    enhanced_audio = enhanced_audio.set_frame_rate(16000).set_channels(1)
+
+    # 5) Final safety: if too short or silent, return original
+    if len(enhanced_audio) < 800:
+        enhanced_audio = audio.set_frame_rate(16000).set_channels(1)
+
     buf = io.BytesIO()
     enhanced_audio.export(buf, format="wav")
     buf.seek(0)
     return buf
-
+    
 # ---------- MAIN LAYOUT ----------
 st.markdown('<div class="header-title">Fluentra AI</div>', unsafe_allow_html=True)
 st.markdown('<div class="subtitle">Your Personal voice mentor. I listen, analyze and coach your speech.</div>', unsafe_allow_html=True)
