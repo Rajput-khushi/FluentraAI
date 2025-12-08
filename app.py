@@ -220,7 +220,10 @@ def edit_user_voice_for_fluency(audio_path, segments, prosody, transcript, targe
             start = word.get("start", None)
             end = word.get("end", None)
             if text in fillers and start is not None and end is not None:
-                cut_intervals.append((start * 1000, end * 1000))
+                # Add 40 ms safety on both sides
+                s = max(0, int(start * 1000) - 40)
+                e = int(end * 1000) + 40
+                cut_intervals.append((s, e))
 
     enhanced_audio = AudioSegment.empty()
     last = 0
@@ -235,10 +238,21 @@ def edit_user_voice_for_fluency(audio_path, segments, prosody, transcript, targe
 
     current_pace = prosody["pace_wpm"] if prosody["pace_wpm"] > 0 else target_pace
     speed_factor = target_pace / current_pace
-    if speed_factor < 0.9 or speed_factor > 1.1:
-        enhanced_audio = speedup(enhanced_audio, playback_speed=speed_factor, chunk_size=150)
-
-    enhanced_audio = normalize(enhanced_audio)
+    
+    # Clamp speed factor to avoid glitches
+    speed_factor = max(0.8, min(1.25, speed_factor))
+    
+    if abs(speed_factor - 1.0) > 0.1:
+        try:
+            enhanced_audio = speedup(enhanced_audio, playback_speed=speed_factor, chunk_size=150)
+        except Exception:
+            pass  # fall back to original segment order
+    
+    # Fallback if audio became too short or empty
+    if len(enhanced_audio) < 500:  # less than 0.5 sec
+        enhanced_audio = audio
+    
+    enhanced_audio = normalize(enhanced_audio).set_frame_rate(16000).set_channels(1)
     buf = io.BytesIO()
     enhanced_audio.export(buf, format="wav")
     buf.seek(0)
