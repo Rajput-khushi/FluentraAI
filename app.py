@@ -198,48 +198,40 @@ def generate_voice_feedback(score, prosody, pron_score, confidence, transcript):
     return " ".join([opening, conf_line, pron_line, pace_line, pause_line, closing])
 
 def edit_user_voice_for_fluency(audio_path, segments, prosody, transcript, target_pace=130):
-    # 1) Load and denoise (but keep original if anything fails)
+    """
+    Super-safe enhancement for deployment:
+    - No filler cutting
+    - No speed change
+    - Only normalize + mono + 16kHz
+    This avoids all typical glitch sources on CPU servers.
+    """
     try:
-        denoised_path = reduce_noise(audio_path)
-        audio = AudioSegment.from_file(denoised_path)
-        if os.path.exists(denoised_path):
-            os.unlink(denoised_path)
-    except Exception:
+        # Load original audio
         audio = AudioSegment.from_file(audio_path)
 
-    # 2) DO NOT CUT FILLERS (for now) – just work on full audio
-    enhanced_audio = audio
+        # Light normalize
+        enhanced_audio = normalize(audio)
 
-    # 3) Gentle pace adjustment only
-    current_pace = prosody.get("pace_wpm", 0) or target_pace
-    speed_factor = target_pace / current_pace
+        # Force mono 16kHz for Whisper/Streamlit compatibility
+        enhanced_audio = enhanced_audio.set_frame_rate(16000).set_channels(1)
 
-    # Clamp factor to safe range to avoid glitches
-    speed_factor = max(0.9, min(1.15, speed_factor))
+        # Safety: if something went wrong and audio is too short, fall back
+        if len(enhanced_audio) < 800:
+            enhanced_audio = audio.set_frame_rate(16000).set_channels(1)
 
-    if abs(speed_factor - 1.0) > 0.05:
-        try:
-            enhanced_audio = speedup(
-                enhanced_audio,
-                playback_speed=float(speed_factor),
-                chunk_size=200,
-                crossfade=50,
-            )
-        except Exception:
-            enhanced_audio = audio  # fallback
+        buf = io.BytesIO()
+        enhanced_audio.export(buf, format="wav")
+        buf.seek(0)
+        return buf
 
-    # 4) Normalize and enforce mono/16kHz
-    enhanced_audio = normalize(enhanced_audio)
-    enhanced_audio = enhanced_audio.set_frame_rate(16000).set_channels(1)
-
-    # 5) Final safety: if too short or silent, return original
-    if len(enhanced_audio) < 800:
-        enhanced_audio = audio.set_frame_rate(16000).set_channels(1)
-
-    buf = io.BytesIO()
-    enhanced_audio.export(buf, format="wav")
-    buf.seek(0)
-    return buf
+    except Exception:
+        # Absolute fallback: raw audio
+        audio = AudioSegment.from_file(audio_path)
+        audio = audio.set_frame_rate(16000).set_channels(1)
+        buf = io.BytesIO()
+        audio.export(buf, format="wav")
+        buf.seek(0)
+        return buf
     
 # ---------- MAIN LAYOUT ----------
 st.markdown('<div class="header-title">Fluentra AI</div>', unsafe_allow_html=True)
